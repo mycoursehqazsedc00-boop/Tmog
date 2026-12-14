@@ -6,8 +6,9 @@
 
 | Mod | Purpose in this addon | Required? |
 |---|---|---|
-| **ClassicAPI** | Throttled async item caching (`C_Item.RequestLoadItemDataByID`, `ITEM_DATA_LOAD_RESULT`, `C_Timer`), tooltip-free `GetTransmogSlot` / `IsUsableItem` (`C_Item.GetItemDataByID`, `GetItemSubClassInfo`), and `HookScript` / `hooksecurefunc` tooltip hooks | Optional |
+| **ClassicAPI** | Throttled async item caching (`C_Item.RequestLoadItemDataByID`, `ITEM_DATA_LOAD_RESULT`, `C_Timer`), tooltip-free `GetTransmogSlot` / `IsUsableItem` (`C_Item.GetItemDataByID`, `GetItemSubClassInfo`), `DressUpModel` optimizations (`SetAutoDress`, `UndressSlot`, `TryOn` handSlot/enchant glow, `SetSheathed`, `FreezeAnimation`), read-only share boxes (`EditBox:SetReadOnly`), and `HookScript` / `hooksecurefunc` tooltip hooks | Optional |
 | **SuperWoW** | Outfit and collection backup/restore via `ExportFile` / `ImportFile` (`/tmogmod backup`, `/tmogmod restore`), plus `GetInboxItemLink` for inbox tooltips | Optional |
+| **Nampower** | Fallback backup/restore via `WriteCustomFile` / `ReadCustomFile` / `CustomFileExists` (`CustomData/`) and `GetItemStatsField(id, "displayInfoID")` lookup | Optional |
 | **VanillaHelpers** | Client-side character appearance preview (`SetUnitVisibleItemID` via `/tmogmod morph` / `unmorph`) and `GetItemDisplayID` lookup for appearance group auditing | Optional |
 
 *(The addon works in stock WoW 1.12 without any client mods; features that depend on optional DLLs are disabled automatically when absent.)*
@@ -22,19 +23,22 @@
 
 ## What Was Added / Improved
 
+- **Added (`ItemDB_Turtle1181.lua`):**
+  - Synced `368` slot-item entries (`363` unique Turtle WoW `1.18.1` build `7272` custom items), `145` shared-appearance links in existing `DisplayGroups`, and `20` new `DisplayGroups` from the `tortoise-wow` database.
 - **Added (`TmogModern.lua`):**
   - Throttled ClassicAPI item prefetching (`30` items per `0.05s` tick) to eliminate UI freezes when opening uncached slots.
   - Tooltip-free `Tmog.GetTransmogSlot` and `Tmog.IsUsableItem` fast-path (falling back to tooltip scan only for race/skill/faction/honor/spell restrictions) when ClassicAPI is loaded.
   - O(1) `Tmog.IsKnownAppearance` lookup index built from `Tmog.ItemDB`.
-  - Appearance group auditing/supplementing (`/tmogmod audit`, `/tmogmod groups`), local client-side morphing (`/tmogmod morph`, `/tmogmod unmorph`), and SuperWoW file backup/restore (`/tmogmod backup`, `/tmogmod restore`).
+  - Appearance group auditing/supplementing (`/tmogmod audit`, `/tmogmod groups`), local client-side morphing (`/tmogmod morph`, `/tmogmod unmorph`), weapon pose toggle (`Drawn` / `Sheathed` / `No Wep` button & `/tmogmod sheath`), weapon enchant glow preview (`/tmogmod enchant`), and SuperWoW / Nampower file backup/restore (`/tmogmod backup`, `/tmogmod restore`).
 - **Improved:**
+  - ClassicAPI `DressUpModel` upgrades: `SetAutoDress(false)` on preview/main/fullscreen models, instant single-slot `UndressSlot`, explicit `MAINHANDSLOT`/`SECONDARYHANDSLOT` in `TryOn`, `FreezeAnimation` replacing per-frame `OnUpdateModel` on preview models, and `SetReadOnly(true)` on share dialog edit boxes.
   - `TmogLoadingFrame` now prunes cached IDs and rebuilds `Tmog.UpdatePreviewsData()` once loading completes so newly cached items appear immediately without re-clicking the slot.
   - `M.Prefetch` now tracks progress reliably via tick count and cleans up timed-out entries so `inFlight` does not leak.
 - **Fixed:**
   - `Constants.lua`: Mapped `highelf` preview camera positions to `bloodelf` so High Elf characters on Turtle WoW get proper model framing instead of falling back to defaults.
   - `Utility.lua`: Fixed `GetSameAppearanceItems()` inserting at index `0` / reversing order (`table.insert(ret, table.getn(ret), id)` -> `table.insert(ret, id)`).
   - `Tooltip.lua`: Fixed `SetCraftItem` fallback typo (`self.nsideHook` -> `self.insideHook`), added duplicate-line guard (`self.tmogLine`) in `ExtendTooltip`, and guarded `TMOG_CACHE[slot]`.
-  - `Outfits.lua`: Fixed `ValidateOutfitCode()` leaving `"T.O.L."` in the string (which caused every `T.O.L.` import and `/tmogmod restore` outfit restore to fail) and passing `nil` (`itemID`) to `Tmog.CacheItem()`; fixed `ParseOutfitLink()` to handle full chat hyperlinks; capped `OutfitsDropDown_Initialize()` at `UIDROPDOWNMENU_MAXBUTTONS`; guarded `ShareOutfit()` against uncached `GetItemInfo()` `nil` returns and `DeleteOutfitButton_OnLoad()` against nil dropdown buttons.
+  - `Outfits.lua`: Fixed `ValidateOutfitCode()` leaving `"T.O.L."` in the string (which caused every `T.O.L.` import and `/tmogmod restore` outfit restore to fail) and passing `nil` (`itemID`) to `Tmog.CacheItem()`; fixed `ParseOutfitLink()` to handle full chat hyperlinks; capped `OutfitsDropDown_Initialize()` at `UIDROPDOWNMENU_MAXBUTTONS`; updated database share URL to `database.capycraft.io`; guarded `ShareOutfit()` against uncached `GetItemInfo()` `nil` returns and `DeleteOutfitButton_OnLoad()` against nil dropdown buttons.
   - `Tmog.lua`: Fixed Outfits tab tooltip showing the wrong outfit when searching (`Tmog.OutfitsSorted[self:GetID()]` instead of `TMOG_PLAYER_OUTFITS[self:GetID()]`); added nil-safety guards for `CHAT_MSG_ADDON` (`TMOG_CACHE[slot]`), `DISPLAY_SIZE_CHANGED`, `UpdatePreviews()` `positionInfo`, `UpdateSelection()` `TmogFramePreview1ButtonPlus`, `PreviewButton_OnEnter()` `itemID`, and `ItemDB[slot][type]`.
   - `Tmog.xml`: Switched `TmogButton` from `<OnMouseUp>` to `<OnClick>` so dragging the minimap button does not toggle the dressing room.
 
@@ -55,7 +59,9 @@
 - `/tmogmod audit` — Audit static appearance groups against client display IDs
 - `/tmogmod morph [outfit]` — Preview current dressing room gear or named outfit on your character locally (requires VanillaHelpers)
 - `/tmogmod unmorph` — Clear local morph (requires VanillaHelpers)
-- `/tmogmod backup` / `restore` — Export/import outfits and collection to `imports/` (requires SuperWoW)
+- `/tmogmod sheath` — Cycle weapon pose (`Drawn` / `Sheathed` / `No Wep`, requires ClassicAPI)
+- `/tmogmod enchant <id|name|clear>` — Preview weapon enchant glow (`crusader`, `fiery`, `icy`, `lifestealing`, `unholy`, `spellpower`, `healing`, `agility`, requires ClassicAPI)
+- `/tmogmod backup` / `restore` — Export/import outfits and collection to `imports/` (SuperWoW) or `CustomData/` (Nampower)
 - `/tmogmod dump <itemID>` — Print item data, display ID, and resolved transmog slot
 
 ### Initial Collection Caching

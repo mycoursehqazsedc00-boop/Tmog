@@ -1,4 +1,4 @@
-local WEBSITE = "https://octowow.st/db/?item="
+local WEBSITE = "https://database.capycraft.io/?item="
 local NORMAL = NORMAL_FONT_COLOR_CODE
 local WHITE = HIGHLIGHT_FONT_COLOR_CODE
 local GREY = GRAY_FONT_COLOR_CODE

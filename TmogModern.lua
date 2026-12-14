@@ -31,6 +31,7 @@ M.has = {
 	classic  = (C_Item and C_Item.GetItemDataByID and C_Timer and C_Timer.NewTicker and GetItemSubClassInfo) and true or false,
 	superwow = ExportFile ~= nil and ImportFile ~= nil,
 	vhelpers = SetUnitVisibleItemID ~= nil,
+	nampower = type(GetNampowerVersion) == "function",
 }
 
 local function say(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff0070deTmog+|r " .. tostring(msg)) end
@@ -320,7 +321,12 @@ function M.GetDisplayID(itemID)
 		if id and id > 0 then return id end
 	end
 	local d = M.Peek(itemID)
-	return d and d.displayInfoID or nil
+	if d and d.displayInfoID then return d.displayInfoID end
+	if M.has.nampower and GetItemStatsField then
+		local id = GetItemStatsField(itemID, "displayInfoID")
+		if id and id > 0 then return id end
+	end
+	return nil
 end
 
 local function allDBItems()
@@ -443,10 +449,33 @@ function M.ClearMorph()
 end
 
 ------------------------------------------------------------------------
--- 7. Backup / restore through SuperWoW file I/O  (files land in <WoW>\imports)
+-- 7. Backup / restore through SuperWoW or Nampower file I/O
 ------------------------------------------------------------------------
+local function writeBackupFile(name, content)
+	if M.has.superwow then
+		ExportFile(name, content)
+		return "imports/" .. name .. ".txt"
+	elseif M.has.nampower and WriteCustomFile then
+		WriteCustomFile(name .. ".txt", content)
+		return "CustomData/" .. name .. ".txt"
+	end
+	return nil
+end
+
+local function readBackupFile(name)
+	if M.has.superwow then
+		return ImportFile(name)
+	elseif M.has.nampower and ReadCustomFile then
+		if CustomFileExists and not CustomFileExists(name .. ".txt") then return nil end
+		return ReadCustomFile(name .. ".txt")
+	end
+	return nil
+end
+
 function M.Backup()
-	if not M.has.superwow then return say("SuperWoW ExportFile/ImportFile not available") end
+	if not M.has.superwow and not (M.has.nampower and WriteCustomFile) then
+		return say("SuperWoW ExportFile or Nampower WriteCustomFile not available")
+	end
 	local lines = {}
 	for _, o in ipairs(TMOG_PLAYER_OUTFITS) do
 		local code = "T.O.L."
@@ -455,20 +484,22 @@ function M.Backup()
 		end
 		tinsert(lines, o.name .. "\t" .. code)
 	end
-	ExportFile("Tmog_outfits", concat(lines, "\n"))
+	local p1 = writeBackupFile("Tmog_outfits", concat(lines, "\n"))
 	local col = {}
 	for slot, items in pairs(TMOG_CACHE) do
 		local ids = {}
 		for id in pairs(items) do tinsert(ids, id) end
 		if getn(ids) > 0 then tinsert(col, slot .. ":" .. concat(ids, ",")) end
 	end
-	ExportFile("Tmog_collection", concat(col, "\n"))
-	say(format("backed up %d outfit(s) and %d collection slot(s)", getn(lines), getn(col))) -- TEST: name may need .txt
+	writeBackupFile("Tmog_collection", concat(col, "\n"))
+	say(format("backed up %d outfit(s) and %d collection slot(s) to %s", getn(lines), getn(col), tostring(p1)))
 end
 
 function M.Restore()
-	if not M.has.superwow then return say("SuperWoW ExportFile/ImportFile not available") end
-	local text, n = ImportFile("Tmog_outfits"), 0
+	if not M.has.superwow and not (M.has.nampower and ReadCustomFile) then
+		return say("SuperWoW ImportFile or Nampower ReadCustomFile not available")
+	end
+	local text, n = readBackupFile("Tmog_outfits"), 0
 	if text and text ~= "" then
 		for line in gfind(text, "([^\n\r]+)") do
 			local _, _, name, code = strfind(line, "^([^\t]+)\t(.+)$")
@@ -483,7 +514,7 @@ function M.Restore()
 		end
 	end
 	local added = 0
-	text = ImportFile("Tmog_collection")
+	text = readBackupFile("Tmog_collection")
 	if text and text ~= "" then
 		for line in gfind(text, "([^\n\r]+)") do
 			local _, _, slot, list = strfind(line, "^(%d+):(.*)$")
@@ -501,7 +532,241 @@ function M.Restore()
 end
 
 ------------------------------------------------------------------------
--- 8. Optional: auto-run group supplement after login (items stay in the client cache)
+-- 8. ClassicAPI v1.25.2 DressUpModel & EditBox enhancements
+------------------------------------------------------------------------
+M.ENCHANT_PRESETS = {
+	crusader = 1900,
+	fiery = 803,
+	icy = 1894,
+	lifestealing = 1898,
+	unholy = 1899,
+	spellpower = 2504,
+	healing = 2505,
+	agility = 2564,
+}
+M.weaponEnchantID = nil
+M.sheathState = 0 -- 0 = drawn, 1 = sheathed, 2 = hide weapons
+
+local function handForSlot(slot)
+	if slot == 16 then return "MAINHANDSLOT" end
+	if slot == 17 then return "SECONDARYHANDSLOT" end
+	return nil
+end
+
+function M.TryOnSlot(model, slot, itemID)
+	if not model or not itemID or itemID == 0 then return end
+	local hand = handForSlot(slot)
+	local enchant = hand and M.weaponEnchantID or nil
+	return model:TryOn(itemID, hand, enchant)
+end
+
+local SHEATH_LABELS = { [0] = "Drawn", [1] = "Sheathed", [2] = "No Wep" }
+
+function M.ApplySheath()
+	local sheathed = (M.sheathState == 1)
+	local hideWeapons = (M.sheathState == 2)
+	for _, model in ipairs({ TmogFramePlayerModel, TmogFrameFullScreenModel }) do
+		if model and model.SetSheathed then
+			model:SetSheathed(sheathed, hideWeapons)
+		end
+	end
+	if TmogModernSheathButton then
+		TmogModernSheathButton:SetText(SHEATH_LABELS[M.sheathState] or "Drawn")
+	end
+end
+
+function M.CycleSheath()
+	M.sheathState = mod(M.sheathState + 1, 3)
+	M.ApplySheath()
+end
+
+function M.SetWeaponEnchant(arg)
+	if not arg or arg == "" or arg == "clear" or arg == "none" or arg == "0" then
+		M.weaponEnchantID = nil
+		say("weapon enchant preview cleared")
+	else
+		local id = tonumber(arg) or M.ENCHANT_PRESETS[string.lower(arg)]
+		if not id then
+			return say("unknown enchant '" .. tostring(arg) .. "' (use ID or: crusader, fiery, icy, lifestealing, unholy, spellpower, healing, agility, clear)")
+		end
+		M.weaponEnchantID = id
+		say("weapon enchant preview set to " .. id)
+	end
+	if TmogFramePlayerModel and TmogFrame:IsShown() then
+		Tmog.Dress(TmogFramePlayerModel)
+	end
+	if TmogFrameFullScreenModel and TmogFrameFullScreen and TmogFrameFullScreen:IsShown() then
+		Tmog.Dress(TmogFrameFullScreenModel)
+	end
+end
+
+if M.has.classic then
+	-- Optimize preview models: SetAutoDress(false) + FreezeAnimation instead of per-frame OnUpdateModel
+	local configuredPreviews = {}
+	local function configurePreviewModels()
+		for _, frame in pairs(Tmog.PreviewFrames or {}) do
+			local model = frame.model
+			if model and not configuredPreviews[model] then
+				configuredPreviews[model] = true
+				if model.SetAutoDress then model:SetAutoDress(false) end
+				if model.FreezeAnimation then
+					model:SetScript("OnUpdateModel", nil)
+					model:SetScript("OnModelLoaded", function(self)
+						self = self or this
+						self:FreezeAnimation(99, 0, 0)
+					end)
+				end
+			end
+		end
+	end
+	if Tmog.UpdatePreviews then
+		hooksecurefunc(Tmog, "UpdatePreviews", configurePreviewModels)
+	end
+
+	-- Single-slot UndressSlot without full model rebuild (except slot 18 Ranged)
+	if Tmog.UndressSlot then
+		local origUndressSlot = Tmog.UndressSlot
+		Tmog.UndressSlot = function(invSlot)
+			if invSlot == 18 or not (TmogFramePlayerModel and TmogFramePlayerModel.UndressSlot) then
+				return origUndressSlot(invSlot)
+			end
+			Tmog.CurrentGear[invSlot] = 0
+			TmogFramePlayerModel:UndressSlot(invSlot)
+			Tmog.UpdateOutfitButtons()
+			Tmog.UpdatePlayerSlotTextures()
+			if Tmog.currentTab == "ITEMS" then
+				Tmog.UpdateSelection()
+			end
+		end
+	end
+
+	-- Explicit handSlotName + optional weapon enchant glow in Dress / LoadOutfit / ImportOutfit
+	Tmog.Dress = function(model)
+		local showingHelm = ShowingHelm()
+		local showingCloak = ShowingCloak()
+		model:Undress()
+		for _, slot in ipairs(Tmog.OrderDress) do
+			if (slot == 1 and showingHelm) or (slot == 1 and not showingHelm and Tmog.ActualGear[1] ~= Tmog.CurrentGear[1]) or
+				(slot == 15 and showingCloak) or (slot == 15 and not showingCloak and Tmog.ActualGear[15] ~= Tmog.CurrentGear[15]) or
+				(slot ~= 1 and slot ~= 15)
+			then
+				M.TryOnSlot(model, slot, Tmog.CurrentGear[slot])
+			end
+		end
+	end
+
+	if Tmog.LoadOutfit then
+		Tmog.LoadOutfit = function(outfit)
+			local outfitData = Tmog.GetOutfitByName(outfit)
+			if not outfitData then return end
+			Tmog.currentOutfit = outfit
+			TmogFramePlayerModel:Undress()
+			for _, InventorySlotId in pairs(Tmog.InventorySlots) do
+				Tmog.CurrentGear[InventorySlotId] = 0
+			end
+			for _, slot in ipairs(Tmog.OrderDress) do
+				local itemID = outfitData[slot]
+				if itemID then
+					M.TryOnSlot(TmogFramePlayerModel, slot, itemID)
+					Tmog.CurrentGear[slot] = itemID
+				end
+			end
+			Tmog.UpdatePlayerSlotTextures()
+			Tmog.UpdateSelection()
+			Tmog.UpdateOutfitButtons()
+		end
+	end
+
+	if Tmog.ImportOutfit then
+		Tmog.ImportOutfit = function(outfitData)
+			Tmog.currentOutfit = nil
+			Tmog.UpdateOutfitButtons()
+			TmogFramePlayerModel:Undress()
+			for _, InventorySlotId in pairs(Tmog.InventorySlots) do
+				Tmog.CurrentGear[InventorySlotId] = 0
+			end
+			for slot, itemID in pairs(outfitData) do
+				Tmog.CacheItem(itemID)
+				Tmog.CurrentGear[slot] = itemID
+				M.TryOnSlot(TmogFramePlayerModel, slot, itemID)
+			end
+			Tmog.UpdatePlayerSlotTextures()
+		end
+	end
+
+	-- Inject handSlotName & enchant glow for PreviewButton_OnClick / SharedItem_OnClick
+	for _, fnName in ipairs({ "PreviewButton_OnClick", "SharedItem_OnClick" }) do
+		local origFn = Tmog[fnName]
+		if origFn then
+			Tmog[fnName] = function(self, button)
+				M._clickSlot = (Tmog.currentTab == "ITEMS") and Tmog.currentSlot or nil
+				local r1, r2 = origFn(self, button)
+				M._clickSlot = nil
+				return r1, r2
+			end
+		end
+	end
+end
+
+local uiInitialized = false
+local function setupModernUI()
+	if uiInitialized or not M.has.classic then return end
+	uiInitialized = true
+
+	-- Read-only share boxes so Ctrl+C cannot accidentally overwrite codes
+	for _, box in ipairs({ TmogFrameShareDialogEditBox, TmogFrameShareDialogEditBox2 }) do
+		if box and box.SetReadOnly then box:SetReadOnly(true) end
+	end
+
+	-- Disable auto-dress on main & fullscreen models (Tmog.Dress dresses CurrentGear)
+	for _, model in ipairs({ TmogFramePlayerModel, TmogFrameFullScreenModel }) do
+		if model and model.SetAutoDress then model:SetAutoDress(false) end
+	end
+
+	if TmogFramePlayerModel and TmogFramePlayerModel.TryOn then
+		local origPlayerTryOn = TmogFramePlayerModel.TryOn
+		TmogFramePlayerModel.TryOn = function(self, item, handSlot, enchantID)
+			if not handSlot and (M._clickSlot == 16 or M._clickSlot == 17) then
+				handSlot = handForSlot(M._clickSlot)
+			end
+			if not enchantID and M.weaponEnchantID and (handSlot == "MAINHANDSLOT" or handSlot == "SECONDARYHANDSLOT") then
+				enchantID = M.weaponEnchantID
+			end
+			return origPlayerTryOn(self, item, handSlot, enchantID)
+		end
+	end
+
+	-- Compact Sheath / Hide Weapons toggle button on TmogFrame
+	if TmogFrame and TmogFramePlayerModel and TmogFramePlayerModel.SetSheathed then
+		local btn = CreateFrame("Button", "TmogModernSheathButton", TmogFrame, "OptionsButtonTemplate")
+		btn:SetWidth(68)
+		btn:SetHeight(20)
+		btn:SetPoint("TOPLEFT", TmogFrame, "TOPLEFT", 96, -120)
+		btn:SetText(SHEATH_LABELS[0])
+		btn:SetScript("OnClick", function()
+			M.CycleSheath()
+			PlaySound("igMainMenuOptionCheckBoxOn")
+		end)
+		btn:SetScript("OnEnter", function(self)
+			self = self or this
+			TmogTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
+			TmogTooltip:SetText("Weapons: Drawn / Sheathed / Hidden")
+			TmogTooltip:Show()
+		end)
+		btn:SetScript("OnLeave", function() TmogTooltip:Hide() end)
+
+		if Tmog.HideUI then
+			local hidden = false
+			hooksecurefunc(Tmog, "HideUI", function()
+				hidden = not hidden
+				if hidden then btn:Hide() else btn:Show() end
+			end)
+		end
+	end
+end
+
+------------------------------------------------------------------------
+-- 9. Optional: auto-run group supplement after login (items stay in the client cache)
 ------------------------------------------------------------------------
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
@@ -511,6 +776,8 @@ ev:SetScript("OnEvent", function()
 		M.has.classic  = (C_Item and C_Item.GetItemDataByID and C_Timer and C_Timer.NewTicker and GetItemSubClassInfo) and true or false
 		M.has.superwow = ExportFile ~= nil and ImportFile ~= nil
 		M.has.vhelpers = SetUnitVisibleItemID ~= nil
+		M.has.nampower = type(GetNampowerVersion) == "function"
+		setupModernUI()
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		ev:UnregisterEvent("PLAYER_ENTERING_WORLD")
 		if M.has.classic and cfg().modernAutoGroups then
@@ -520,7 +787,7 @@ ev:SetScript("OnEvent", function()
 end)
 
 ------------------------------------------------------------------------
--- 9. /tmogmod
+-- 10. /tmogmod
 ------------------------------------------------------------------------
 SLASH_TMOGMOD1 = "/tmogmod"
 SlashCmdList["TMOGMOD"] = function(msg)
@@ -529,6 +796,7 @@ SlashCmdList["TMOGMOD"] = function(msg)
 		for k, v in pairs(M.has) do say(k .. ": " .. (v and "yes" or "no")) end
 		say("auto groups: " .. (cfg().modernAutoGroups and "on" or "off"))
 		say("modern cache: " .. (cfg().modernCache == false and "off" or "on"))
+		say("weapon sheath: " .. (SHEATH_LABELS[M.sheathState] or "Drawn") .. " | enchant: " .. tostring(M.weaponEnchantID or "none"))
 	elseif cmd == "groups" then
 		if rest == "auto on" then cfg().modernAutoGroups = true say("auto groups on")
 		elseif rest == "auto off" then cfg().modernAutoGroups = nil say("auto groups off")
@@ -544,6 +812,13 @@ SlashCmdList["TMOGMOD"] = function(msg)
 			if o then M.Morph(o) else say("no outfit named '" .. rest .. "'") end
 		end
 	elseif cmd == "unmorph" then M.ClearMorph()
+	elseif cmd == "sheath" then
+		if not (TmogFramePlayerModel and TmogFramePlayerModel.SetSheathed) then return say("ClassicAPI SetSheathed not available") end
+		M.CycleSheath()
+		say("weapon pose: " .. SHEATH_LABELS[M.sheathState])
+	elseif cmd == "enchant" then
+		if not M.has.classic then return say("ClassicAPI TryOn enchant preview not available") end
+		M.SetWeaponEnchant(rest)
 	elseif cmd == "backup" then M.Backup()
 	elseif cmd == "restore" then M.Restore()
 	elseif cmd == "dump" then
@@ -558,6 +833,6 @@ SlashCmdList["TMOGMOD"] = function(msg)
 		say("static group: " .. tostring(Tmog.ItemDisplayGroup[id]) .. " | GetItemDisplayID: " .. tostring(GetItemDisplayID and GetItemDisplayID(id)))
 		say("slot per Tmog.GetTransmogSlot: " .. tostring(Tmog.GetTransmogSlot(id, "player")))
 	else
-		say("/tmogmod status | cache on|off | groups [auto on|off] | audit | morph [outfit] | unmorph | backup | restore | dump <itemID>")
+		say("/tmogmod status | cache on|off | groups [auto on|off] | audit | morph [outfit] | unmorph | sheath | enchant <id|name|clear> | backup | restore | dump <itemID>")
 	end
 end

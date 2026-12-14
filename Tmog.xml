@@ -3,6 +3,7 @@
 	<Script file="ItemDB.lua"/>
 	<Script file="DisplayGroups.lua"/>
 	<Script file="ItemDisplayGroup.lua"/>
+	<Script file="ItemDB_Turtle1181.lua"/>
 	<Script file="Constants.lua"/>
 	<Script file="Tmog.lua"/>
 	<Script file="Tooltip.lua"/>
